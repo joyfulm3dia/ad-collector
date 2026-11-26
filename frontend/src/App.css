@@ -112,3 +112,17 @@ button[type="submit"] {
 .ad-footer { display: flex; justify-content: space-between; align-items: center; border-top: 1px dashed #f9f9f9; padding-top: 5px; }
 
 .week-title { font-size: 0.75rem; color: #666; margin-bottom: 15px; }
+
+/* 제출 버튼: 전송 중에는 눌러도 반응하지 않음이 보이게 */
+button[type="submit"]:disabled { opacity: 0.6; cursor: not-allowed; }
+
+/* 화면 제목 로고 / 행사 일시 입력줄 / 카드의 행사 정보줄 */
+.page-logo { height: 35px; vertical-align: middle; margin-right: 10px; }
+.datetime-row { display: flex; gap: 10px; }
+.ad-meta { display: flex; gap: 10px; font-size: 0.8rem; color: #666; margin-bottom: 8px; }
+
+/* 불러오는 중 / 불러오기 실패 안내 */
+.loading-msg { color: #666; font-size: 0.85rem; line-height: 1.6; }
+.loading-msg small { display: block; color: #aaa; font-size: 0.7rem; }
+.error-box { text-align: center; padding: 16px; border: 1px solid #f3c7c7; background: #fff6f6; border-radius: 12px; color: #a33; font-size: 0.85rem; }
+.error-box button { margin-top: 8px; padding: 8px 18px; border: none; border-radius: 6px; background: var(--joyful-secondary); color: #fff; font-weight: bold; cursor: pointer; }

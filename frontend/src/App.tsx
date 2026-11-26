@@ -1,195 +1,176 @@
-import React, { useState, useEffect } from 'react';
-import axios from 'axios';
+import { useEffect, useState } from 'react';
+import type { ChangeEvent, FormEvent, ReactNode } from 'react';
 import './App.css';
+import { createAd, deleteAd, errorMessage, listAds, updateAd } from './api.ts';
+import type { Ad } from './api.ts';
+import AdCard from './AdCard.tsx';
+import { CATEGORIES, EVENT_CATEGORY, LIMITS, TIME_OPTIONS } from './constants.ts';
+import { categorizeAds, getWeekRange } from './schedule.ts';
 
-const API_URL = 'https://ad-collector-backend.onrender.com';
+type View = 'submit' | 'dashboard' | 'events';
 
-interface Ad {
-  id: number;
-  date: string; // 행사 일자 (분류 기준)
-  regDate: string; // 실제 기록 일시
-  title: string;
-  content: string;
-  author: string;
-  category: string;
-  location?: string;
+const EMPTY_FORM = { title: '', content: '', author: '', category: '광고', location: '', eventDate: '' };
+
+// 폼의 "날짜T시간" 값을 서버로 보낼 ISO 시각으로 바꾼다. 행사 일정이 아니면 지금 시각(= 이번 주 게시).
+function toEventDateISO(category: string, eventDate: string): string {
+  if (category === EVENT_CATEGORY && eventDate) {
+    const [datePart, timePart] = eventDate.split('T');
+    const date = datePart || new Date().toISOString().split('T')[0];
+    return new Date(`${date}T${timePart || '09:00'}`).toISOString();
+  }
+  return new Date().toISOString();
 }
 
-const CATEGORIES = ["부서별 행사일정", "외부사역", "교우소식", "광고", "영상광고"];
-const TIME_OPTIONS = Array.from({ length: 48 }, (_, i) => {
-  const hour = Math.floor(i / 2).toString().padStart(2, '0');
-  const minute = (i % 2 === 0 ? '00' : '30');
-  return `${hour}:${minute}`;
-});
+// 수정 폼에 채울 "날짜T시간" 값 (시간은 30분 단위 선택지에 맞춰 내림)
+function toFormEventDate(value: string): string {
+  const d = new Date(value);
+  if (!value || Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => n.toString().padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${d.getMinutes() < 30 ? '00' : '30'}`;
+}
+
+function PageTitle({ children }: { children: ReactNode }) {
+  return (
+    <h1>
+      <img className="page-logo" src="/logo.png" alt="Joyful" /> {children}
+    </h1>
+  );
+}
 
 function App() {
-  const [view, setView] = useState<'submit' | 'dashboard' | 'events'>('dashboard');
-  const [formData, setFormData] = useState({
-    title: '',
-    content: '',
-    author: '',
-    category: '광고',
-    location: '',
-    eventDate: ''
-  });
-  const [editingId, setEditingId] = useState<number | null>(null);
+  const [view, setView] = useState<View>('dashboard');
+  const [formData, setFormData] = useState(EMPTY_FORM);
+  const [editing, setEditing] = useState<Pick<Ad, 'id' | 'regDate'> | null>(null);
   const [status, setStatus] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [ads, setAds] = useState<Ad[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
 
-  const fetchAds = async () => {
-    setLoading(true);
-    try {
-      const response = await axios.get(`${API_URL}/api/ads`);
-      if (response.data.success) {
-        setAds(response.data.data);
+  // 목록 불러오기: reloadKey 가 바뀔 때마다 새로 받아온다. 화면을 떠났거나 새 요청이 시작되면 이전 응답은 버린다.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const data = await listAds();
+        if (cancelled) return;
+        setAds(data);
+        setLoadError('');
+      } catch (e) {
+        if (!cancelled) setLoadError(errorMessage(e, '목록을 불러오지 못했습니다.'));
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-    } catch (error) {
-      console.error('Failed to fetch ads:', error);
-    }
-    setLoading(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadKey]);
+
+  const reload = () => {
+    setLoading(true);
+    setReloadKey((k) => k + 1);
   };
 
-  useEffect(() => {
-    fetchAds();
-  }, [view]);
-
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitting) return; // 더블클릭으로 같은 글이 두 번 등록되는 것 방지
+    setSubmitting(true);
     setStatus('제출 중...');
     try {
-      const submissionData = { ...formData };
-      if (submissionData.category === "부서별 행사일정" && submissionData.eventDate) {
-        // Ensure eventDate has both T and time (from split inputs)
-        const [datePart, timePart] = submissionData.eventDate.split('T');
-        const finalDate = datePart || new Date().toISOString().split('T')[0];
-        const finalTime = timePart || "09:00";
-        submissionData.eventDate = new Date(`${finalDate}T${finalTime}`).toISOString();
-      } else {
-        submissionData.eventDate = new Date().toISOString();
-      }
-
-      if (editingId !== null) {
-        await axios.put(`${API_URL}/api/ads/${editingId}`, submissionData);
+      const input = { ...formData, eventDate: toEventDateISO(formData.category, formData.eventDate) };
+      if (editing) {
+        await updateAd(editing, input);
         setStatus('✅ 성공적으로 수정되었습니다!');
-        setEditingId(null);
+        setEditing(null);
       } else {
-        await axios.post(`${API_URL}/api/ads`, submissionData);
+        await createAd(input);
         setStatus('✅ 성공적으로 제출되었습니다!');
       }
-      setFormData({ title: '', content: '', author: '', category: '광고', location: '', eventDate: '' });
-      fetchAds();
+      setFormData(EMPTY_FORM);
+      reload();
       setTimeout(() => setStatus(''), 3000);
     } catch (error) {
-      setStatus('❌ 작업에 실패했습니다.');
+      setStatus(`❌ ${errorMessage(error, '작업에 실패했습니다.')}`);
       console.error(error);
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const handleDelete = async (id: number) => {
+  const handleDelete = async (ad: Ad) => {
     if (!confirm('정말 삭제하시겠습니까?')) return;
     try {
-      await axios.delete(`${API_URL}/api/ads/${id}`);
-      fetchAds();
+      await deleteAd(ad);
     } catch (error) {
-      alert('삭제 실패');
+      alert(errorMessage(error, '삭제에 실패했습니다.'));
     }
+    reload(); // 성공이든 "이미 지워진 글" 이든 최신 목록으로 맞춘다
   };
 
   const handleEdit = (ad: Ad) => {
-    setEditingId(ad.id);
-    let formattedDate = '';
-    if (ad.date) {
-      const d = new Date(ad.date);
-      if (!isNaN(d.getTime())) {
-        const pad = (n: number) => n.toString().padStart(2, '0');
-        const datePart = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-        // Round to nearest 30 mins for the select box
-        const mins = d.getMinutes() < 30 ? '00' : '30';
-        const timePart = `${pad(d.getHours())}:${mins}`;
-        formattedDate = `${datePart}T${timePart}`;
-      }
-    }
+    setEditing({ id: ad.id, regDate: ad.regDate });
     setFormData({
       title: ad.title,
       content: ad.content,
       author: ad.author,
       category: ad.category,
       location: ad.location || '',
-      eventDate: formattedDate
+      eventDate: toFormEventDate(ad.date),
     });
+    setStatus('');
     setView('submit');
   };
 
-  const handleNav = (v: 'submit' | 'dashboard' | 'events') => {
-    if (v !== 'submit') {
-      setEditingId(null);
-      setFormData({ title: '', content: '', author: '', category: '광고', location: '', eventDate: '' });
+  const handleNav = (next: View) => {
+    if (next !== 'submit') {
+      setEditing(null);
+      setFormData(EMPTY_FORM);
+      reload();
     }
     setStatus('');
-    setView(v);
+    setView(next);
   };
 
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
+  const handleChange = (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
   };
 
-  const getCurrentWeekRange = () => {
-    const now = new Date();
-    const day = now.getDay();
-    const diff = now.getDate() - (day === 0 ? 6 : day - 1);
-    const monday = new Date(now.setDate(diff));
-    monday.setHours(0, 0, 0, 0);
-    const sunday = new Date(monday);
-    sunday.setDate(monday.getDate() + 6);
-    sunday.setHours(23, 59, 59, 999);
-    const formatDate = (date: Date) => `${date.getFullYear()}년 ${date.getMonth() + 1}월 ${date.getDate()}일(월)`;
-    const formatDateShort = (date: Date) => `${date.getMonth() + 1}월 ${date.getDate()}일(주일)`;
-    return { text: `${formatDate(monday)} ~ ${formatDateShort(sunday)} 주간 일정`, monday, sunday };
-  };
+  const week = getWeekRange();
+  const { currentWeek, futureEvents } = categorizeAds(ads, week);
 
-  const currentWeek = getCurrentWeekRange();
+  const renderCards = (list: Ad[] | undefined, emptyText: string, showEventMeta = false) =>
+    list && list.length > 0 ? (
+      list.map((ad) => (
+        <AdCard key={ad.id} ad={ad} showEventMeta={showEventMeta} onEdit={handleEdit} onDelete={handleDelete} />
+      ))
+    ) : (
+      <p className="no-data">{emptyText}</p>
+    );
 
-  const categorizedAds = ads.reduce((acc: { 
-    currentWeek: { [category: string]: Ad[] }, 
-    futureEvents: Ad[] 
-  }, ad) => {
-    if (!ad.date) return acc;
-
-    let adDate = new Date(ad.date);
-    if (isNaN(adDate.getTime())) {
-      const cleanDateStr = ad.date.replace(/\./g, '-').replace(/\s/g, '');
-      adDate = new Date(cleanDateStr);
+  // 불러오는 중 / 불러오기 실패 / 정상 — "비어 있음"과 "실패"가 헷갈리지 않게 구분해서 보여 준다.
+  const withLoadState = (render: () => ReactNode) => {
+    if (loading) {
+      return (
+        <p className="loading-msg">
+          불러오는 중...
+          <small>서버가 한동안 잠들어 있었다면 처음 한 번은 최대 1분쯤 걸릴 수 있어요.</small>
+        </p>
+      );
     }
-    if (isNaN(adDate.getTime())) return acc;
-
-    const categoryKey = ad.category || '기타';
-
-    if (adDate >= currentWeek.monday && adDate <= currentWeek.sunday) {
-      if (!acc.currentWeek[categoryKey]) acc.currentWeek[categoryKey] = [];
-      acc.currentWeek[categoryKey].push(ad);
-    } else if (adDate > currentWeek.sunday && categoryKey === "부서별 행사일정") {
-      acc.futureEvents.push(ad);
+    if (loadError) {
+      return (
+        <div className="error-box">
+          <p>⚠️ {loadError}</p>
+          <button type="button" onClick={reload}>다시 시도</button>
+        </div>
+      );
     }
-
-    return acc;
-  }, { currentWeek: {}, futureEvents: [] });
-
-  categorizedAds.futureEvents.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-
-  const formatDisplayDate = (dateStr: string) => {
-    const d = new Date(dateStr);
-    if (isNaN(d.getTime())) return dateStr;
-    const datePart = d.toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short' });
-    const timePart = d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
-    return `${datePart} ${timePart}`;
+    return render();
   };
 
-  const formatRegTime = (dateStr: string) => {
-    const d = new Date(dateStr);
-    if (isNaN(d.getTime())) return '';
-    return d.toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' }) + ' ' + d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
-  };
+  const [eventDay = '', eventTime = '09:00'] = formData.eventDate.split('T');
 
   return (
     <div className="container">
@@ -201,62 +182,61 @@ function App() {
 
       {view === 'submit' && (
         <div className="view-content">
-          <h1><img src="/logo.png" alt="Joyful" style={{ height: '35px', verticalAlign: 'middle', marginRight: '10px' }} /> 광고/일정</h1>
+          <PageTitle>광고/일정</PageTitle>
           <form onSubmit={handleSubmit}>
             <div className="form-group">
               <label>제목</label>
-              <input name="title" value={formData.title} onChange={handleChange} required placeholder="광고 제목을 입력하세요" />
+              <input name="title" value={formData.title} onChange={handleChange} required maxLength={LIMITS.title} placeholder="광고 제목을 입력하세요" />
             </div>
             <div className="form-group">
               <label>작성자</label>
-              <input name="author" value={formData.author} onChange={handleChange} required placeholder="이름 또는 닉네임" />
+              <input name="author" value={formData.author} onChange={handleChange} required maxLength={LIMITS.author} placeholder="이름 또는 닉네임" />
             </div>
             <div className="form-group">
               <label>카테고리</label>
               <select name="category" value={formData.category} onChange={handleChange}>
-                {CATEGORIES.map(cat => <option key={cat} value={cat}>{cat}</option>)}
+                {CATEGORIES.map((cat) => <option key={cat} value={cat}>{cat}</option>)}
               </select>
             </div>
-            {formData.category === "부서별 행사일정" && (
+            {formData.category === EVENT_CATEGORY && (
               <>
                 <div className="form-group">
                   <label>행사 일시</label>
-                  <div style={{ display: 'flex', gap: '10px' }}>
-                    <input 
-                      type="date" 
-                      name="eventDateOnly" 
-                      value={formData.eventDate.split('T')[0] || ''} 
-                      onChange={(e) => {
-                        const timePart = formData.eventDate.split('T')[1] || '09:00';
-                        setFormData({ ...formData, eventDate: `${e.target.value}T${timePart}` });
-                      }} 
-                      required 
+                  <div className="datetime-row">
+                    <input
+                      type="date"
+                      name="eventDateOnly"
+                      value={eventDay}
+                      onChange={(e) => setFormData({ ...formData, eventDate: `${e.target.value}T${eventTime}` })}
+                      required
                       style={{ flex: 2 }}
                     />
-                    <select 
-                      name="eventTimeOnly" 
-                      value={formData.eventDate.split('T')[1] || '09:00'} 
-                      onChange={(e) => {
-                        const datePart = formData.eventDate.split('T')[0] || new Date().toISOString().split('T')[0];
-                        setFormData({ ...formData, eventDate: `${datePart}T${e.target.value}` });
-                      }}
+                    <select
+                      name="eventTimeOnly"
+                      value={eventTime}
+                      onChange={(e) =>
+                        setFormData({
+                          ...formData,
+                          eventDate: `${eventDay || new Date().toISOString().split('T')[0]}T${e.target.value}`,
+                        })
+                      }
                       style={{ flex: 1 }}
                     >
-                      {TIME_OPTIONS.map(time => <option key={time} value={time}>{time}</option>)}
+                      {TIME_OPTIONS.map((time) => <option key={time} value={time}>{time}</option>)}
                     </select>
                   </div>
                 </div>
                 <div className="form-group">
                   <label>장소</label>
-                  <input name="location" value={formData.location} onChange={handleChange} required placeholder="행사 장소를 입력하세요" />
+                  <input name="location" value={formData.location} onChange={handleChange} required maxLength={LIMITS.location} placeholder="행사 장소를 입력하세요" />
                 </div>
               </>
             )}
             <div className="form-group">
               <label>내용</label>
-              <textarea name="content" value={formData.content} onChange={handleChange} required placeholder="광고 내용을 상세히 적어주세요" rows={5}></textarea>
+              <textarea name="content" value={formData.content} onChange={handleChange} required maxLength={LIMITS.content} placeholder="광고 내용을 상세히 적어주세요" rows={5}></textarea>
             </div>
-            <button type="submit">광고/일정 제출</button>
+            <button type="submit" disabled={submitting}>{submitting ? '제출 중...' : '광고/일정 제출'}</button>
           </form>
           {status && <p className="status-msg">{status}</p>}
         </div>
@@ -264,95 +244,39 @@ function App() {
 
       {view === 'events' && (
         <div className="view-content">
-          <h1><img src="/logo.png" alt="Joyful" style={{ height: '35px', verticalAlign: 'middle', marginRight: '10px' }} /> 부서별 행사 일정</h1>
+          <PageTitle>부서별 행사 일정</PageTitle>
           <div className="week-section">
-            <h2 className="week-title">{currentWeek.text}</h2>
-            {loading ? <p>로딩 중...</p> : (
+            <h2 className="week-title">{week.text}</h2>
+            {withLoadState(() => (
               <>
                 <div className="category-section">
                   <h3 className="category-title">이번 주 행사</h3>
                   <div className="ad-list">
-                    {categorizedAds.currentWeek["부서별 행사일정"] && categorizedAds.currentWeek["부서별 행사일정"].length > 0 ? (
-                      categorizedAds.currentWeek["부서별 행사일정"].map((ad, idx) => (
-                        <div key={idx} className="ad-card">
-                          <h3>{ad.title || '제목 없음'}</h3>
-                          <div style={{ display: 'flex', gap: '10px', fontSize: '0.8rem', color: '#666', marginBottom: '8px' }}>
-                            <div className="ad-date-badge">📅 {formatDisplayDate(ad.date)}</div>
-                            {ad.location && <div className="ad-location">📍 {ad.location}</div>}
-                          </div>
-                          <p>{ad.content || '내용이 없습니다.'}</p>
-                          <div className="ad-footer">
-                            <span className="reg-date">{ad.author || '익명'} | 기록: {formatRegTime(ad.regDate)}</span>
-                            <div className="ad-actions">
-                              <button onClick={() => handleEdit(ad)}>수정</button>
-                              <button onClick={() => handleDelete(ad.id)}>삭제</button>
-                            </div>
-                          </div>
-                        </div>
-                      ))
-                    ) : (
-                      <p className="no-data">이번 주 예정된 행사가 없습니다.</p>
-                    )}
+                    {renderCards(currentWeek[EVENT_CATEGORY], '이번 주 예정된 행사가 없습니다.', true)}
                   </div>
                 </div>
-
-                {categorizedAds.futureEvents.length > 0 && (
+                {futureEvents.length > 0 && (
                   <div className="category-section">
                     <h3 className="category-title">다음 주 이후 행사 일정</h3>
-                    <div className="ad-list">
-                      {categorizedAds.futureEvents.map((ad, idx) => (
-                        <div key={idx} className="ad-card">
-                          <h3>{ad.title || '제목 없음'}</h3>
-                          <div style={{ display: 'flex', gap: '10px', fontSize: '0.8rem', color: '#666', marginBottom: '8px' }}>
-                            <div className="ad-date-badge">📅 {formatDisplayDate(ad.date)}</div>
-                            {ad.location && <div className="ad-location">📍 {ad.location}</div>}
-                          </div>
-                          <p>{ad.content || '내용이 없습니다.'}</p>
-                          <div className="ad-footer">
-                            <span className="reg-date">{ad.author || '익명'} | 기록: {formatRegTime(ad.regDate)}</span>
-                            <div className="ad-actions">
-                              <button onClick={() => handleEdit(ad)}>수정</button>
-                              <button onClick={() => handleDelete(ad.id)}>삭제</button>
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                    <div className="ad-list">{renderCards(futureEvents, '', true)}</div>
                   </div>
                 )}
               </>
-            )}
+            ))}
           </div>
         </div>
       )}
 
       {view === 'dashboard' && (
         <div className="view-content">
-          <h1><img src="/logo.png" alt="Joyful" style={{ height: '35px', verticalAlign: 'middle', marginRight: '10px' }} /> Ministry Schedule</h1>
+          <PageTitle>Ministry Schedule</PageTitle>
           <div className="week-section">
-            <h2 className="week-title">{currentWeek.text}</h2>
-            {loading ? <p>로딩 중...</p> : (
-              CATEGORIES.filter(cat => cat !== "부서별 행사일정").map(category => (
+            <h2 className="week-title">{week.text}</h2>
+            {withLoadState(() =>
+              CATEGORIES.filter((cat) => cat !== EVENT_CATEGORY).map((category) => (
                 <div key={category} className="category-section">
                   <h3 className="category-title">{category}</h3>
-                  <div className="ad-list">
-                    {categorizedAds.currentWeek[category] && categorizedAds.currentWeek[category].length > 0 ? (
-                    categorizedAds.currentWeek[category].map((ad, idx) => (
-                      <div key={idx} className="ad-card">
-                        <h3>{ad.title || '제목 없음'}</h3>
-                        <p>{ad.content || '내용이 없습니다.'}</p>
-                        <div className="ad-footer">
-                          <span className="reg-date">{ad.author || '익명'} | 기록: {formatRegTime(ad.regDate)}</span>
-                          <div className="ad-actions">
-                            <button onClick={() => handleEdit(ad)}>수정</button>
-                            <button onClick={() => handleDelete(ad.id)}>삭제</button>
-                          </div>
-                        </div>
-                      </div>
-                    ))
-                    ) : (                      <p className="no-data">해당 주간에 등록된 내용이 없습니다.</p>
-                    )}
-                  </div>
+                  <div className="ad-list">{renderCards(currentWeek[category], '해당 주간에 등록된 내용이 없습니다.')}</div>
                 </div>
               ))
             )}
